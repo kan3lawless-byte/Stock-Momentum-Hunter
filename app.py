@@ -5,7 +5,7 @@ import streamlit as st
 
 from intelligence import analyze_money_flow_proxy
 from risk_engine import build_risk_plan
-from scanner import scan
+from scanner import scan_market
 from webull_connector import (
     WebullConfigurationError,
     WebullConnectionError,
@@ -13,30 +13,82 @@ from webull_connector import (
     test_webull_connection,
 )
 
-st.set_page_config(page_title="Hunter Intelligence", page_icon="🎯", layout="wide")
-st.title("🎯 Hunter Intelligence — Stocks, Options & Webull")
-st.caption("Opportunity ranking → market intelligence → risk plan → paper execution")
+st.set_page_config(
+    page_title="Hunter Intelligence 3.0",
+    page_icon="🎯",
+    layout="wide",
+)
+st.title("🎯 Hunter Intelligence 3.0")
+st.caption(
+    "Broad-market universe → fast filter → multi-timeframe deep scan → risk plan"
+)
 
 scan_tab, intelligence_tab, options_tab, webull_tab = st.tabs(
-    ["📊 Stock Scanner", "🧠 Market Intelligence", "🧾 Options Budget", "🔌 Webull"]
+    ["🌎 Market Scanner", "🧠 Market Intelligence", "🧾 Options Budget", "🔌 Webull"]
 )
 
 with scan_tab:
-    st.info("Long-stock momentum scanner • Daily → 1H → 15M → 5M")
+    st.subheader("Two-stage U.S. market scanner")
+    st.write(
+        "Hunter can now begin with thousands of U.S.-listed symbols. It runs a "
+        "fast daily liquidity/trend filter first, then performs the expensive "
+        "Daily → 1H → 15M → 5M analysis only on the strongest candidates."
+    )
 
-    with st.sidebar:
-        st.header("Scanner controls")
-        max_candidates = st.slider("Stocks per scan", 10, 60, 30, 5)
-        min_score = st.slider("Minimum displayed score", 0, 100, 65)
-        min_price = st.number_input("Minimum stock price", 0.50, value=2.00, step=0.50)
-        max_price = st.number_input("Maximum stock price", 1.00, value=75.00, step=5.00)
-        min_dollar_volume_m = st.slider("Minimum average dollar volume ($M)", 1, 100, 10)
-        custom = st.text_area("Priority tickers", placeholder="AAPL, PLTR, SOFI")
+    left, right = st.columns([1, 2])
+    with left:
+        universe_mode = st.selectbox(
+            "Scan universe",
+            ["Quick liquid list", "All U.S.-listed stocks", "Custom watchlist"],
+            index=1,
+        )
+        include_etfs = st.toggle("Include ETFs", False)
+        custom = st.text_area(
+            "Priority/custom tickers",
+            placeholder="AAPL, PLTR, SOFI",
+            help="Priority symbols are placed first in broad scans.",
+        )
+        universe_limit = st.slider(
+            "Symbols entering the fast filter",
+            100,
+            8000,
+            1000,
+            100,
+            help=(
+                "A larger universe finds more opportunities but takes longer and "
+                "uses more market-data requests."
+            ),
+            disabled=universe_mode == "Quick liquid list",
+        )
+        deep_scan_limit = st.slider(
+            "Best candidates entering the four-timeframe scan",
+            10,
+            250,
+            75,
+            5,
+        )
+    with right:
+        c1, c2 = st.columns(2)
+        min_price = c1.number_input(
+            "Minimum stock price", 0.50, value=2.00, step=0.50
+        )
+        max_price = c2.number_input(
+            "Maximum stock price", 1.00, value=150.00, step=5.00
+        )
+        min_dollar_volume_m = st.slider(
+            "Minimum 20-day average dollar volume ($M)", 1, 250, 10
+        )
+        min_score = st.slider("Minimum displayed Hunter score", 0, 100, 65)
         auto = st.toggle("Auto-refresh", False)
-        refresh_seconds = st.slider("Refresh every (seconds)", 120, 900, 300, 30)
-        run = st.button("Run stock scan", type="primary", use_container_width=True)
+        refresh_seconds = st.slider(
+            "Refresh every (seconds)", 300, 3600, 900, 300
+        )
+        run = st.button(
+            "Run broad-market scan", type="primary", use_container_width=True
+        )
 
     st.session_state.setdefault("stock_results", pd.DataFrame())
+    st.session_state.setdefault("scan_stats", {})
     st.session_state.setdefault("stock_last_scan", None)
 
     should_scan = run or (
@@ -48,27 +100,59 @@ with scan_tab:
     )
 
     if should_scan:
-        custom_symbols = [item.strip().upper() for item in custom.split(",") if item.strip()]
-        with st.spinner("Downloading market data and scoring four timeframes..."):
-            try:
-                st.session_state.stock_results = scan(
-                    max_candidates=max_candidates,
-                    custom_symbols=custom_symbols,
-                    min_price=float(min_price),
-                    max_price=float(max_price),
-                    min_dollar_volume=float(min_dollar_volume_m) * 1_000_000,
-                )
-                st.session_state.stock_last_scan = time.time()
-            except Exception as exc:
-                st.exception(exc)
+        custom_symbols = [
+            item.strip().upper()
+            for item in custom.replace("\n", ",").split(",")
+            if item.strip()
+        ]
+        progress = st.progress(0, text="Preparing market universe...")
+
+        def update_progress(value: float, message: str):
+            progress.progress(min(1.0, max(0.0, value)), text=message)
+
+        try:
+            results, stats = scan_market(
+                universe_mode=universe_mode,
+                custom_symbols=custom_symbols,
+                include_etfs=include_etfs,
+                universe_limit=(
+                    100 if universe_mode == "Quick liquid list" else universe_limit
+                ),
+                deep_scan_limit=deep_scan_limit,
+                min_price=float(min_price),
+                max_price=float(max_price),
+                min_dollar_volume=float(min_dollar_volume_m) * 1_000_000,
+                progress_callback=update_progress,
+            )
+            st.session_state.stock_results = results
+            st.session_state.scan_stats = stats
+            st.session_state.stock_last_scan = time.time()
+            progress.progress(1.0, text="Scan complete.")
+        except Exception as exc:
+            progress.empty()
+            st.exception(exc)
+
+    stats = st.session_state.scan_stats
+    if stats:
+        s1, s2, s3, s4 = st.columns(4)
+        s1.metric("Listed universe", f"{stats.get('listed_count', 0):,}")
+        s2.metric("Fast-filtered", f"{stats.get('symbols_fast_filtered', 0):,}")
+        s3.metric("Deep-scanned", f"{stats.get('deep_scanned', 0):,}")
+        s4.metric("Qualified", f"{stats.get('qualified_results', 0):,}")
+        st.caption(f"Universe source: {stats.get('source', 'Unknown')}")
+        if stats.get("fallback_used"):
+            st.warning(
+                "The live symbol directory was unavailable, so Hunter used its "
+                "built-in fallback list. " + stats.get("warning", "")
+            )
 
     df = st.session_state.stock_results
     if df.empty:
-        st.info("Press **Run stock scan**. A full scan can take several minutes.")
+        st.info("Run the scanner to create a ranked result list.")
     else:
         shown = df[df["score"] >= min_score].copy()
         if shown.empty:
-            st.warning("No stocks met the current filters.")
+            st.warning("No stocks met the selected Hunter score.")
         else:
             cols = st.columns(3)
             for col, (_, row) in zip(cols, shown.head(3).iterrows()):
@@ -79,20 +163,53 @@ with scan_tab:
                         f"{row['day_change_pct']:+.2f}% today",
                     )
                     st.caption(row["status"])
-            st.subheader("Ranked bullish candidates")
-            st.dataframe(shown, use_container_width=True, hide_index=True)
+
+            st.subheader("Ranked candidates")
+            st.dataframe(
+                shown,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "score": st.column_config.NumberColumn(
+                        "Hunter Score", format="%.0f / 100"
+                    ),
+                    "prefilter_score": st.column_config.NumberColumn(
+                        "Fast-filter score", format="%.1f"
+                    ),
+                    "price": st.column_config.NumberColumn(
+                        "Price", format="$%.2f"
+                    ),
+                    "dollar_volume": st.column_config.NumberColumn(
+                        "Avg Dollar Volume", format="compact"
+                    ),
+                },
+            )
             st.download_button(
                 "Download scan as CSV",
                 shown.to_csv(index=False).encode("utf-8"),
-                "stock_momentum_scan.csv",
+                "hunter_market_scan.csv",
                 "text/csv",
             )
+
+    with st.expander("What “All U.S.-listed stocks” means"):
+        st.markdown(
+            """
+Hunter downloads the Nasdaq Trader symbol directories for Nasdaq and other
+U.S. exchanges, then removes test issues and duplicates. This creates a broad
+U.S.-listed-stock universe.
+
+It is **not yet an exact Webull-tradable-security directory**. A listed symbol
+may be unsupported, restricted, inactive, or lack options in your Webull
+account. The Options Engine will later verify Webull availability before
+ranking a contract.
+"""
+        )
 
 with intelligence_tab:
     st.subheader("Money-flow and participation analysis")
     st.warning(
-        "Until your Webull OpenAPI market-data subscription is confirmed, this tab uses "
-        "a clearly labeled OHLCV pressure proxy—not true Level 2 or tick order flow."
+        "This tab currently uses an OHLCV pressure proxy—not true Level 2 or "
+        "tick-by-tick order flow."
     )
     symbol = st.text_input("Ticker", "AAPL", key="flow_symbol").strip().upper()
     if st.button("Analyze participation", type="primary"):
@@ -109,26 +226,26 @@ with intelligence_tab:
         c2.metric("Seller share proxy", f"{flow['seller_share_pct']:.1f}%")
         c3.metric("Pressure score", f"{flow['pressure_score']:.0f}/100")
         c4.metric("Volume acceleration", f"{flow['volume_acceleration']:.2f}×")
-        st.metric("Price vs VWAP", f"{flow['vwap_distance_pct']:+.2f}%", flow["signal"])
+        st.metric(
+            "Price vs VWAP",
+            f"{flow['vwap_distance_pct']:+.2f}%",
+            flow["signal"],
+        )
         st.caption(flow["warning"])
         st.json(flow)
 
-    st.markdown(
-        """
-**Planned Webull upgrade after subscription verification:** stock tick data, snapshots,
-order-book quotes, footprint/order-flow records, real-time streaming, option snapshots,
-and option tick records. The app will keep these separate from candle-based estimates.
-"""
-    )
-
 with options_tab:
     st.subheader("Budget-aware options risk plan")
-    st.caption("Planning only. This version does not recommend or submit a contract.")
-    account_size = st.number_input("Account or strategy budget ($)", 0.0, value=100.0, step=25.0)
+    st.caption("Planning only. This version does not submit a contract.")
+    account_size = st.number_input(
+        "Account or strategy budget ($)", 0.0, value=100.0, step=25.0
+    )
     reserve_pct = st.slider("Cash reserve (%)", 0, 90, 20)
     risk_pct = st.slider("Maximum planned risk per trade (%)", 1, 10, 2)
     daily_loss_pct = st.slider("Daily stop (%)", 1, 20, 5)
-    contract_pct = st.slider("Maximum account allocation to one contract (%)", 5, 100, 25)
+    contract_pct = st.slider(
+        "Maximum account allocation to one contract (%)", 5, 100, 25
+    )
     max_open = st.slider("Maximum simultaneous positions", 1, 5, 1)
 
     plan = build_risk_plan(
@@ -145,17 +262,17 @@ with options_tab:
     c3.metric("Max contract cost", f"${plan.max_contract_cost:,.2f}")
     c4.metric("Daily stop", f"${plan.max_daily_loss:,.2f}")
     st.info(
-        f"At a 100-share option multiplier, a ${plan.max_contract_cost:,.2f} maximum "
-        f"contract cost corresponds to an option premium near "
-        f"${plan.max_contract_cost / 100:,.2f}, before fees and price movement."
+        f"A ${plan.max_contract_cost:,.2f} maximum contract cost corresponds "
+        f"to an option premium near ${plan.max_contract_cost / 100:,.2f}, "
+        "before fees and price movement."
     )
     st.json(plan.to_dict())
 
 with webull_tab:
     st.subheader("Webull PaperTrade connection")
     st.write(
-        "This release tests authentication and retrieves the accounts available to your "
-        "API application. It contains no order-submission function."
+        "This release tests authentication and retrieves authorized accounts. "
+        "It contains no order-submission function."
     )
     status = credentials_status()
     c1, c2, c3 = st.columns(3)
@@ -168,7 +285,11 @@ with webull_tab:
     else:
         st.error("Add WEBULL_APP_KEY and WEBULL_APP_SECRET to Streamlit Secrets.")
 
-    if st.button("Test Webull Paper Connection", type="primary", disabled=not status["ready"]):
+    if st.button(
+        "Test Webull Paper Connection",
+        type="primary",
+        disabled=not status["ready"],
+    ):
         with st.spinner("Contacting Webull..."):
             try:
                 st.session_state.webull_test = test_webull_connection()
@@ -184,20 +305,10 @@ with webull_tab:
         st.json(result.get("accounts", []))
 
     st.error("LIVE ORDER SUBMISSION: LOCKED")
-    st.markdown(
-        """
-**Next gated steps after the connection succeeds:**
 
-1. Identify the correct PaperTrade account.
-2. Read balances, positions, and open orders.
-3. Confirm your OpenAPI market-data subscriptions.
-4. Retrieve option chains, snapshots, tick records, and liquidity fields.
-5. Rank contracts by budget, spread, liquidity, DTE, Greeks, and underlying setup.
-6. Add paper-order preview, then a separate manual confirmation.
-"""
-    )
-
-st.warning("Research and screening tool only—not investment advice or a promise of profit.")
+st.warning(
+    "Research and screening tool only—not investment advice or a promise of profit."
+)
 
 if auto:
     time.sleep(1)
