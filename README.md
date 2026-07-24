@@ -1,22 +1,22 @@
-# Hunter Intelligence 3.0 — Broad-Market Scanner
+# Hunter Intelligence 4.0 Dashboard
 
-This update removes the old 60-symbol ceiling.
+This release adds a professional dashboard layer to the broad-market scanner.
 
-## New scanning architecture
+## Added
 
-Hunter now uses two stages:
+- scan-stage summary cards,
+- Top Hunter candidate cards,
+- favorites during the current session,
+- session scan history,
+- downloadable scan-history CSV,
+- options-oriented default filters,
+- the existing broad U.S.-market two-stage scanner,
+- Webull PaperTrade connection test,
+- options budget and market-intelligence tabs.
 
-1. **Fast market filter** — daily price, liquidity, EMA trend, RSI, MACD, and
-   20-day momentum across a large U.S.-listed universe.
-2. **Deep scan** — Daily, 1H, 15M, and 5M analysis only for the strongest
-   fast-filter candidates.
+## Upload to GitHub
 
-The app can start with up to 8,000 symbols, subject to available symbols,
-Yahoo Finance responses, hosting resources, and data-provider limits.
-
-## Files to upload to GitHub
-
-Upload or replace:
+Replace or add these files:
 
 - `app.py`
 - `scanner.py`
@@ -27,41 +27,21 @@ Upload or replace:
 - `requirements.txt`
 - `README.md`
 
-Never upload Webull credentials to GitHub.
+Do not upload Webull credentials or ZIP archives to GitHub.
 
-## Streamlit Secrets
+## Recommended first scan
 
-```toml
-WEBULL_APP_KEY = "YOUR_REAL_APP_KEY"
-WEBULL_APP_SECRET = "YOUR_REAL_APP_SECRET"
-WEBULL_ENVIRONMENT = "paper"
-WEBULL_REGION_ID = "us"
-WEBULL_LIVE_TRADING_ENABLED = false
-```
+- All U.S.-listed stocks
+- Include ETFs: On
+- Minimum price: $10
+- Maximum price: $500
+- Minimum dollar volume: $20 million
+- Minimum Hunter score: 75
+- Fast filter: 500 symbols
+- Deep scan: 30 candidates
 
-## Universe source
+Increase the universe gradually after confirming stable performance.
 
-The broad-market mode downloads Nasdaq Trader's Nasdaq-listed and other-listed
-symbol directories. It removes test issues, duplicates, and ETFs unless the
-ETF toggle is enabled.
+## Current limits
 
-This is a broad U.S.-listed-market proxy. It is not yet an exact list of every
-security enabled for trading or options in the user's Webull account.
-
-## Recommended first test
-
-Start with:
-
-- Universe: All U.S.-listed stocks
-- Fast-filter symbols: 500
-- Deep-scan candidates: 30
-- Minimum dollar volume: $10 million
-
-After that works reliably, increase the fast-filter universe to 1,000, 2,000,
-or more. A full 8,000-symbol scan can be slow on Streamlit Community Cloud and
-may encounter temporary data-provider throttling.
-
-## Safety
-
-This release does not submit, modify, or cancel orders. Live trading remains
-locked.
+Buyer/seller analysis remains an OHLCV proxy. It is not yet true Webull Level 2 or time-and-sales data. Favorites and scan history are session-based. Live order submission remains locked.

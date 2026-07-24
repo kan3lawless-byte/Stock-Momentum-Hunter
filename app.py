@@ -14,17 +14,17 @@ from webull_connector import (
 )
 
 st.set_page_config(
-    page_title="Hunter Intelligence 3.0",
+    page_title="Hunter Intelligence 4.0",
     page_icon="🎯",
     layout="wide",
 )
-st.title("🎯 Hunter Intelligence 3.0")
+st.title("🎯 Hunter Intelligence 4.0")
 st.caption(
-    "Broad-market universe → fast filter → multi-timeframe deep scan → risk plan"
+    "Broad-market universe → live dashboard → multi-timeframe ranking → risk plan"
 )
 
-scan_tab, intelligence_tab, options_tab, webull_tab = st.tabs(
-    ["🌎 Market Scanner", "🧠 Market Intelligence", "🧾 Options Budget", "🔌 Webull"]
+scan_tab, intelligence_tab, options_tab, history_tab, webull_tab = st.tabs(
+    ["🌎 Market Scanner", "🧠 Market Intelligence", "🧾 Options Budget", "🕘 Scan History", "🔌 Webull"]
 )
 
 with scan_tab:
@@ -42,7 +42,7 @@ with scan_tab:
             ["Quick liquid list", "All U.S.-listed stocks", "Custom watchlist"],
             index=1,
         )
-        include_etfs = st.toggle("Include ETFs", False)
+        include_etfs = st.toggle("Include ETFs", True)
         custom = st.text_area(
             "Priority/custom tickers",
             placeholder="AAPL, PLTR, SOFI",
@@ -70,15 +70,15 @@ with scan_tab:
     with right:
         c1, c2 = st.columns(2)
         min_price = c1.number_input(
-            "Minimum stock price", 0.50, value=2.00, step=0.50
+            "Minimum stock price", 0.50, value=10.00, step=0.50
         )
         max_price = c2.number_input(
-            "Maximum stock price", 1.00, value=150.00, step=5.00
+            "Maximum stock price", 1.00, value=500.00, step=5.00
         )
         min_dollar_volume_m = st.slider(
-            "Minimum 20-day average dollar volume ($M)", 1, 250, 10
+            "Minimum 20-day average dollar volume ($M)", 1, 250, 20
         )
-        min_score = st.slider("Minimum displayed Hunter score", 0, 100, 65)
+        min_score = st.slider("Minimum displayed Hunter score", 0, 100, 75)
         auto = st.toggle("Auto-refresh", False)
         refresh_seconds = st.slider(
             "Refresh every (seconds)", 300, 3600, 900, 300
@@ -90,6 +90,8 @@ with scan_tab:
     st.session_state.setdefault("stock_results", pd.DataFrame())
     st.session_state.setdefault("scan_stats", {})
     st.session_state.setdefault("stock_last_scan", None)
+    st.session_state.setdefault("scan_history", [])
+    st.session_state.setdefault("favorites", [])
 
     should_scan = run or (
         auto
@@ -127,6 +129,15 @@ with scan_tab:
             st.session_state.stock_results = results
             st.session_state.scan_stats = stats
             st.session_state.stock_last_scan = time.time()
+            st.session_state.scan_history.insert(0, {
+                "time": time.strftime("%Y-%m-%d %I:%M:%S %p"),
+                "universe": stats.get("symbols_fast_filtered", 0),
+                "deep_scanned": stats.get("deep_scanned", 0),
+                "qualified": stats.get("qualified_results", 0),
+                "top_symbol": results.iloc[0]["symbol"] if not results.empty else "None",
+                "top_score": float(results.iloc[0]["score"]) if not results.empty else 0,
+            })
+            st.session_state.scan_history = st.session_state.scan_history[:20]
             progress.progress(1.0, text="Scan complete.")
         except Exception as exc:
             progress.empty()
@@ -146,6 +157,15 @@ with scan_tab:
                 "built-in fallback list. " + stats.get("warning", "")
             )
 
+    if stats:
+        st.subheader("Scan Dashboard")
+        d1, d2, d3, d4, d5 = st.columns(5)
+        d1.metric("Listed universe", f"{stats.get('listed_count', 0):,}")
+        d2.metric("Fast-filtered", f"{stats.get('symbols_fast_filtered', 0):,}")
+        d3.metric("Passed filter", f"{stats.get('passed_fast_filter', 0):,}")
+        d4.metric("Deep-scanned", f"{stats.get('deep_scanned', 0):,}")
+        d5.metric("Qualified", f"{stats.get('qualified_results', 0):,}")
+
     df = st.session_state.stock_results
     if df.empty:
         st.info("Run the scanner to create a ranked result list.")
@@ -163,6 +183,22 @@ with scan_tab:
                         f"{row['day_change_pct']:+.2f}% today",
                     )
                     st.caption(row["status"])
+
+            st.subheader("Top Hunter candidates")
+            top_cards = shown.head(9)
+            for start in range(0, len(top_cards), 3):
+                card_cols = st.columns(3)
+                for card_col, (_, card_row) in zip(card_cols, top_cards.iloc[start:start+3].iterrows()):
+                    with card_col:
+                        st.markdown(f"### {card_row['symbol']} • {card_row['grade']}")
+                        st.metric("Hunter Score", f"{card_row['score']:.0f}/100", f"{card_row['day_change_pct']:+.2f}% today")
+                        st.caption(card_row['status'])
+                        if st.button(f"⭐ Favorite {card_row['symbol']}", key=f"fav_{card_row['symbol']}_{start}"):
+                            if card_row['symbol'] not in st.session_state.favorites:
+                                st.session_state.favorites.append(card_row['symbol'])
+
+            if st.session_state.favorites:
+                st.info("⭐ Favorites: " + ", ".join(st.session_state.favorites))
 
             st.subheader("Ranked candidates")
             st.dataframe(
@@ -267,6 +303,16 @@ with options_tab:
         "before fees and price movement."
     )
     st.json(plan.to_dict())
+
+with history_tab:
+    st.subheader("Recent scan history")
+    if not st.session_state.get("scan_history"):
+        st.info("Completed scans will appear here during this app session.")
+    else:
+        history_df = pd.DataFrame(st.session_state.scan_history)
+        st.dataframe(history_df, use_container_width=True, hide_index=True)
+        st.download_button("Download history as CSV", history_df.to_csv(index=False).encode("utf-8"), "hunter_scan_history.csv", "text/csv")
+    st.caption("History is session-based in this release. Persistent database storage comes next.")
 
 with webull_tab:
     st.subheader("Webull PaperTrade connection")
