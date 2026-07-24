@@ -1,7 +1,10 @@
 import time
+
 import pandas as pd
 import streamlit as st
 
+from intelligence import analyze_money_flow_proxy
+from risk_engine import build_risk_plan
 from scanner import scan
 from webull_connector import (
     WebullConfigurationError,
@@ -10,13 +13,15 @@ from webull_connector import (
     test_webull_connection,
 )
 
-st.set_page_config(page_title="Stock Momentum Options Hunter", page_icon="📈", layout="wide")
-st.title("📈 Stock Momentum Options Hunter")
-st.caption("Stock scanner + secure Webull PaperTrade connection")
+st.set_page_config(page_title="Hunter Intelligence", page_icon="🎯", layout="wide")
+st.title("🎯 Hunter Intelligence — Stocks, Options & Webull")
+st.caption("Opportunity ranking → market intelligence → risk plan → paper execution")
 
-scanner_tab, webull_tab = st.tabs(["📊 Stock Scanner", "🔌 Webull Connection"])
+scan_tab, intelligence_tab, options_tab, webull_tab = st.tabs(
+    ["📊 Stock Scanner", "🧠 Market Intelligence", "🧾 Options Budget", "🔌 Webull"]
+)
 
-with scanner_tab:
+with scan_tab:
     st.info("Long-stock momentum scanner • Daily → 1H → 15M → 5M")
 
     with st.sidebar:
@@ -31,20 +36,19 @@ with scanner_tab:
         refresh_seconds = st.slider("Refresh every (seconds)", 120, 900, 300, 30)
         run = st.button("Run stock scan", type="primary", use_container_width=True)
 
-    if "stock_results" not in st.session_state:
-        st.session_state.stock_results = pd.DataFrame()
-    if "stock_last_scan" not in st.session_state:
-        st.session_state.stock_last_scan = None
+    st.session_state.setdefault("stock_results", pd.DataFrame())
+    st.session_state.setdefault("stock_last_scan", None)
 
     should_scan = run or (
-        auto and (
-            st.session_state.stock_last_scan is None or
-            time.time() - st.session_state.stock_last_scan >= refresh_seconds
+        auto
+        and (
+            st.session_state.stock_last_scan is None
+            or time.time() - st.session_state.stock_last_scan >= refresh_seconds
         )
     )
 
     if should_scan:
-        custom_symbols = [x.strip().upper() for x in custom.split(",") if x.strip()]
+        custom_symbols = [item.strip().upper() for item in custom.split(",") if item.strip()]
         with st.spinner("Downloading market data and scoring four timeframes..."):
             try:
                 st.session_state.stock_results = scan(
@@ -64,7 +68,7 @@ with scanner_tab:
     else:
         shown = df[df["score"] >= min_score].copy()
         if shown.empty:
-            st.warning("No stocks met the current score and price filters.")
+            st.warning("No stocks met the current filters.")
         else:
             cols = st.columns(3)
             for col, (_, row) in zip(cols, shown.head(3).iterrows()):
@@ -75,57 +79,100 @@ with scanner_tab:
                         f"{row['day_change_pct']:+.2f}% today",
                     )
                     st.caption(row["status"])
-
             st.subheader("Ranked bullish candidates")
             st.dataframe(shown, use_container_width=True, hide_index=True)
             st.download_button(
                 "Download scan as CSV",
-                data=shown.to_csv(index=False).encode("utf-8"),
-                file_name="stock_momentum_scan.csv",
-                mime="text/csv",
+                shown.to_csv(index=False).encode("utf-8"),
+                "stock_momentum_scan.csv",
+                "text/csv",
             )
 
-    with st.expander("Scanner notes"):
-        st.markdown("""
-- The scanner currently uses Yahoo Finance through `yfinance`.
-- Webull is not yet used as the scanner's candle-data source.
-- Confirm current prices and chart conditions before entering a trade.
-- READY means the programmed conditions aligned—not a guaranteed winner.
-""")
+with intelligence_tab:
+    st.subheader("Money-flow and participation analysis")
+    st.warning(
+        "Until your Webull OpenAPI market-data subscription is confirmed, this tab uses "
+        "a clearly labeled OHLCV pressure proxy—not true Level 2 or tick order flow."
+    )
+    symbol = st.text_input("Ticker", "AAPL", key="flow_symbol").strip().upper()
+    if st.button("Analyze participation", type="primary"):
+        try:
+            with st.spinner(f"Analyzing {symbol}..."):
+                st.session_state.flow_result = analyze_money_flow_proxy(symbol)
+        except Exception as exc:
+            st.error(str(exc))
+
+    flow = st.session_state.get("flow_result")
+    if flow:
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Buyer share proxy", f"{flow['buyer_share_pct']:.1f}%")
+        c2.metric("Seller share proxy", f"{flow['seller_share_pct']:.1f}%")
+        c3.metric("Pressure score", f"{flow['pressure_score']:.0f}/100")
+        c4.metric("Volume acceleration", f"{flow['volume_acceleration']:.2f}×")
+        st.metric("Price vs VWAP", f"{flow['vwap_distance_pct']:+.2f}%", flow["signal"])
+        st.caption(flow["warning"])
+        st.json(flow)
+
+    st.markdown(
+        """
+**Planned Webull upgrade after subscription verification:** stock tick data, snapshots,
+order-book quotes, footprint/order-flow records, real-time streaming, option snapshots,
+and option tick records. The app will keep these separate from candle-based estimates.
+"""
+    )
+
+with options_tab:
+    st.subheader("Budget-aware options risk plan")
+    st.caption("Planning only. This version does not recommend or submit a contract.")
+    account_size = st.number_input("Account or strategy budget ($)", 0.0, value=100.0, step=25.0)
+    reserve_pct = st.slider("Cash reserve (%)", 0, 90, 20)
+    risk_pct = st.slider("Maximum planned risk per trade (%)", 1, 10, 2)
+    daily_loss_pct = st.slider("Daily stop (%)", 1, 20, 5)
+    contract_pct = st.slider("Maximum account allocation to one contract (%)", 5, 100, 25)
+    max_open = st.slider("Maximum simultaneous positions", 1, 5, 1)
+
+    plan = build_risk_plan(
+        account_size,
+        reserve_pct,
+        risk_pct,
+        daily_loss_pct,
+        contract_pct,
+        max_open,
+    )
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Reserved cash", f"${plan.reserved_cash:,.2f}")
+    c2.metric("Tradable cash", f"${plan.tradable_cash:,.2f}")
+    c3.metric("Max contract cost", f"${plan.max_contract_cost:,.2f}")
+    c4.metric("Daily stop", f"${plan.max_daily_loss:,.2f}")
+    st.info(
+        f"At a 100-share option multiplier, a ${plan.max_contract_cost:,.2f} maximum "
+        f"contract cost corresponds to an option premium near "
+        f"${plan.max_contract_cost / 100:,.2f}, before fees and price movement."
+    )
+    st.json(plan.to_dict())
 
 with webull_tab:
     st.subheader("Webull PaperTrade connection")
     st.write(
-        "This first version only tests authentication and retrieves the accounts "
-        "available to your API application. It does **not** submit, modify, or cancel orders."
+        "This release tests authentication and retrieves the accounts available to your "
+        "API application. It contains no order-submission function."
     )
-
     status = credentials_status()
     c1, c2, c3 = st.columns(3)
     c1.metric("App Key", "Detected" if status["app_key"] else "Missing")
     c2.metric("App Secret", "Detected" if status["app_secret"] else "Missing")
     c3.metric("Environment", status["environment"].upper())
 
-    if not status["ready"]:
-        st.error("Webull credentials were not detected. Add them to Streamlit Secrets and reboot.")
-    else:
+    if status["ready"]:
         st.success("Credentials detected securely in Streamlit Secrets.")
+    else:
+        st.error("Add WEBULL_APP_KEY and WEBULL_APP_SECRET to Streamlit Secrets.")
 
-    st.warning("Never place your real App Key or App Secret in GitHub files or screenshots.")
-
-    connect = st.button(
-        "Test Webull Paper Connection",
-        type="primary",
-        disabled=not status["ready"],
-    )
-
-    if connect:
-        with st.spinner("Contacting Webull. Check your Webull app for a verification request..."):
+    if st.button("Test Webull Paper Connection", type="primary", disabled=not status["ready"]):
+        with st.spinner("Contacting Webull..."):
             try:
                 st.session_state.webull_test = test_webull_connection()
-            except WebullConfigurationError as exc:
-                st.error(str(exc))
-            except WebullConnectionError as exc:
+            except (WebullConfigurationError, WebullConnectionError) as exc:
                 st.error(str(exc))
             except Exception as exc:
                 st.exception(exc)
@@ -134,23 +181,23 @@ with webull_tab:
     if result:
         st.success("Webull responded successfully.")
         st.write(f"Endpoint: `{result['endpoint']}`")
-        accounts = result.get("accounts", [])
-        if accounts:
-            st.subheader("Authorized accounts")
-            st.json(accounts)
-        else:
-            st.warning("Authentication worked, but Webull returned no accounts.")
+        st.json(result.get("accounts", []))
 
-    st.divider()
-    st.subheader("Trading safety lock")
     st.error("LIVE ORDER SUBMISSION: LOCKED")
-    st.markdown("""
-This release contains no order-submission function. After the connection test works,
-the next stage will add paper balances, positions, option chains, budget-aware contract
-grading, and paper order previews.
-""")
+    st.markdown(
+        """
+**Next gated steps after the connection succeeds:**
 
-st.warning("Screening and integration tool only—not investment advice or a promise of profit.")
+1. Identify the correct PaperTrade account.
+2. Read balances, positions, and open orders.
+3. Confirm your OpenAPI market-data subscriptions.
+4. Retrieve option chains, snapshots, tick records, and liquidity fields.
+5. Rank contracts by budget, spread, liquidity, DTE, Greeks, and underlying setup.
+6. Add paper-order preview, then a separate manual confirmation.
+"""
+    )
+
+st.warning("Research and screening tool only—not investment advice or a promise of profit.")
 
 if auto:
     time.sleep(1)
